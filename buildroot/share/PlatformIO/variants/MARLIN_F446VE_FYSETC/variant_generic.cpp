@@ -156,8 +156,52 @@ extern "C" {
   * @param  None
   * @retval None
   */
+#define DFU_BOOT_MAGIC 0xDF00DF00UL
+
+static void enter_dfu_if_requested(void)
+{
+  __HAL_RCC_PWR_CLK_ENABLE();
+  if (RTC->BKP19R != DFU_BOOT_MAGIC) return;
+
+  HAL_PWR_EnableBkUpAccess();
+  HAL_PWR_EnableBkUpAccess();
+  RTC->BKP19R = 0;
+  __DSB();
+
+  // De-init clocks & HAL *before* disabling SysTick/IRQs because HAL_RCC_DeInit()
+  // calls HAL_GetTick() and re-enables SysTick via HAL_InitTick().
+  HAL_RCC_DeInit();
+  HAL_DeInit();
+
+  __disable_irq();
+  SysTick->CTRL = 0;
+  SysTick->LOAD = 0;
+  SysTick->VAL  = 0;
+  SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
+
+  for (uint32_t i = 0; i < 8; i++) {
+    NVIC->ICER[i] = 0xFFFFFFFFUL;
+    NVIC->ICPR[i] = 0xFFFFFFFFUL;
+  }
+
+  __HAL_RCC_SYSCFG_CLK_ENABLE();
+  __HAL_SYSCFG_REMAPMEMORY_SYSTEMFLASH();
+  SCB->VTOR = 0x00000000UL;
+  __DSB();
+  __ISB();
+
+  const uint32_t sysmem_base = 0x1FFF0000UL;
+  void (*dfu_boot)(void) = (void (*)(void))(*((volatile uint32_t *)(sysmem_base + 4U)));
+  __set_MSP(*((volatile uint32_t *)sysmem_base));
+  __enable_irq();
+  dfu_boot();
+  while (1);
+}
+
 WEAK void SystemClock_Config(void)
 {
+  enter_dfu_if_requested();
+
   RCC_ClkInitTypeDef RCC_ClkInitStruct;
   RCC_OscInitTypeDef RCC_OscInitStruct;
   RCC_PeriphCLKInitTypeDef PeriphClkInitStruct;
@@ -210,3 +254,13 @@ WEAK void SystemClock_Config(void)
 #ifdef __cplusplus
 }
 #endif
+
+void flashFirmware(const int16_t)
+{
+  __HAL_RCC_PWR_CLK_ENABLE();
+  HAL_PWR_EnableBkUpAccess();
+  HAL_PWR_EnableBkUpAccess();
+  RTC->BKP19R = DFU_BOOT_MAGIC;
+  __DSB();
+  NVIC_SystemReset();
+}
